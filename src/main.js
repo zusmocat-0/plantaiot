@@ -1,0 +1,22 @@
+import { Capacitor } from '@capacitor/core';
+import { BleClient } from '@capacitor-community/bluetooth-le';
+const $=id=>document.getElementById(id);
+let initialized=false, connected=null, scanning=false, busy=false, subscribed=null;
+const devices=new Map(), chars=[];
+function log(s){ $('log').textContent+='\n'+new Date().toLocaleTimeString()+' '+s; $('log').scrollTop=$('log').scrollHeight; }
+function status(s){$('status').textContent=s;log(s);}
+function controls(){for(const id of ['init','scan','connect','disconnect','read','notify','write']) $(id).disabled=busy; $('scan').disabled=busy||!!connected; $('connect').disabled=busy||!!connected; for(const id of ['disconnect','read','notify','write']) $(id).disabled=busy||!connected;}
+function action(id,fn){$(id).onclick=async()=>{if(busy)return;busy=true;controls();try{await fn();}catch(e){log('ERROR: '+(e?.message||String(e)));}finally{busy=false;controls();}};}
+async function init(){if(!Capacitor.isNativePlatform())throw Error('Abre el APK instalado, no el HTML en navegador.');if(!initialized){await BleClient.initialize();initialized=true;log('Permisos BLE concedidos.');}if(!await BleClient.isEnabled())await BleClient.requestEnable();if(!await BleClient.isEnabled())throw Error('Bluetooth apagado.');log('Bluetooth nativo disponible.');}
+function clearConnection(){connected=null;subscribed=null;chars.length=0;$('chars').replaceChildren(new Option('Selecciona característica',''));controls();}
+action('init',init);
+action('scan',async()=>{await init();devices.clear();$('devices').replaceChildren(new Option('Selecciona tu dispositivo BLE',''));$('count').textContent='0 dispositivos';log('Buscando BLE...');try{await BleClient.requestLEScan({},r=>{const d=r.device;if(devices.has(d.deviceId))return;devices.set(d.deviceId,d);$('devices').add(new Option((d.name||r.localName||'Sin nombre')+' · '+d.deviceId,d.deviceId));$('count').textContent=devices.size+' dispositivos';});scanning=true;await new Promise(r=>setTimeout(r,10000));}finally{if(scanning){scanning=false;await BleClient.stopLEScan();}}log('Búsqueda finalizada: '+devices.size);});
+action('connect',async()=>{await init();const id=$('devices').value;if(!id)throw Error('Selecciona un dispositivo propio.');await BleClient.connect(id,()=>{clearConnection();status('Desconectado');});connected=id;status('Conectado: '+id);const services=await BleClient.getServices(id);for(const s of services){log('Servicio '+s.uuid);for(const c of s.characteristics){chars.push({service:s.uuid,uuid:c.uuid,properties:c.properties});$('chars').add(new Option(c.uuid+' | '+Object.keys(c.properties||{}).filter(k=>c.properties[k]).join(', '),String(chars.length-1)));}}log('Características: '+chars.length);});
+action('disconnect',async()=>{await BleClient.disconnect(connected);clearConnection();status('Desconectado');});
+function selected(){if(!connected||$('chars').value==='')throw Error('Conecta y selecciona una característica.');return chars[Number($('chars').value)];}
+function show(v){const a=new Uint8Array(v.buffer,v.byteOffset,v.byteLength);return new TextDecoder().decode(a)+' | HEX '+Array.from(a,x=>x.toString(16).padStart(2,'0')).join(' ');}
+action('read',async()=>{const c=selected();if(!c.properties.read)throw Error('No admite lectura.');log('Lectura: '+show(await BleClient.read(connected,c.service,c.uuid)));});
+action('notify',async()=>{const c=selected();if(!c.properties.notify&&!c.properties.indicate)throw Error('No admite notificaciones.');if(subscribed)await BleClient.stopNotifications(connected,subscribed.service,subscribed.uuid);await BleClient.startNotifications(connected,c.service,c.uuid,v=>log('RX: '+show(v)));subscribed=c;log('Suscripción activa.');});
+action('write',async()=>{const c=selected();if(!confirm('¿Es un dispositivo de prueba propio y esta característica admite texto?'))return;const a=new TextEncoder().encode($('payload').value);if(a.length>20)throw Error('Máximo 20 bytes para esta prueba.');const v=new DataView(a.buffer);if(c.properties.write)await BleClient.write(connected,c.service,c.uuid,v);else if(c.properties.writeWithoutResponse)await BleClient.writeWithoutResponse(connected,c.service,c.uuid,v);else throw Error('No admite escritura.');log('TX: '+$('payload').value);});
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('log').textContent);log('Registro copiado.');}catch{log('No se pudo copiar; toma una captura.');}};
+log('Plataforma: '+Capacitor.getPlatform());controls();
